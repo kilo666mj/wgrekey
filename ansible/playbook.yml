@@ -14,18 +14,21 @@
       run_once: true
       changed_when: false
 
+    # One build per architecture in the play: the hosts may differ, and this
+    # task runs once for all of them.
     - name: Build wgrekey locally
       ansible.builtin.command:
         cmd: >-
           go build -trimpath
           -ldflags "-s -w -X main.version={{ wgrekey_git_version.stdout }}"
-          -o {{ playbook_dir }}/../wgrekey-{{ wgrekey_goos }}-{{ wgrekey_goarch }} .
+          -o {{ playbook_dir }}/../wgrekey-{{ wgrekey_goos }}-{{ item }} .
         chdir: "{{ playbook_dir }}/.."
       environment:
         CGO_ENABLED: "0"
         GOOS: "{{ wgrekey_goos }}"
-        GOARCH: "{{ wgrekey_goarch }}"
+        GOARCH: "{{ item }}"
         GOTOOLCHAIN: "{{ wgrekey_go_toolchain }}"
+      loop: "{{ ansible_play_hosts_all | map('extract', hostvars, 'wgrekey_goarch') | unique | list }}"
       delegate_to: localhost
       become: false
       run_once: true
