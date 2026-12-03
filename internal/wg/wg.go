@@ -111,22 +111,11 @@ func (c *Client) Probe(iface string, addr netip.Addr) {
 	_ = conn.Close()
 }
 
-// Listen opens the exchange listener on addr, or on all addresses when addr
-// is the zero value. IP_FREEBIND lets it start before the WireGuard interface
-// has its address and keeps it across interface restarts.
-func Listen(ctx context.Context, addr netip.Addr, port uint16) (net.Listener, error) {
-	host := ""
-	if addr.IsValid() {
-		host = addr.String()
-	}
-	lc := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
-		var serr error
-		if err := rc.Control(func(fd uintptr) {
-			serr = unix.SetsockoptInt(int(fd), unix.SOL_IP, unix.IP_FREEBIND, 1)
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
-	return lc.Listen(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+// Listen opens the exchange listener for iface. The socket is bound to the
+// device, so it accepts only connections that arrive through that tunnel. It
+// stays bound to the device it was opened on: reopen it when the interface is
+// recreated.
+func Listen(ctx context.Context, iface string, port uint16) (net.Listener, error) {
+	lc := net.ListenConfig{Control: bindTo(iface)}
+	return lc.Listen(ctx, "tcp", net.JoinHostPort("", strconv.Itoa(int(port))))
 }

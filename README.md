@@ -22,17 +22,22 @@ ML-KEM, HKDF and HMAC, and it has had no outside review.
 - Every pair already has a preshared key configured. wgrekey refuses to
   rotate a peer without one.
 - `CAP_NET_ADMIN` and read access to the root key files.
-- The exchange port (TCP 51899 by default) reachable through the tunnel. Set
-  `listen_addresses` to the host's tunnel addresses; without it wgrekey
-  listens on all addresses. Either way it ignores connections that do not
-  come from a configured peer's tunnel address.
+- The exchange port (TCP 51899 by default) reachable through the tunnel.
+  wgrekey listens only on the WireGuard interfaces of its pairs, and answers
+  only a configured peer's tunnel address on that peer's interface.
+- Nothing may save the running configuration back to disk: no
+  `SaveConfig = true` in a wg-quick configuration and no `wg-quick save`.
+  Either would write the rotated key over the root key in the file.
+- Each root key file holds the same key as `PresharedKey` for that peer in
+  the WireGuard configuration. If they differ, rotation works until the first
+  fallback, and then the pair stays down. The Ansible playbook checks both of
+  these for wg-quick interfaces.
 
 ## Configuration
 
 ```json
 {
   "port": 51899,
-  "listen_addresses": ["192.0.2.1"],
   "rotation_interval": "10m",
   "fallback_timeout": "240s",
   "pairs": [
@@ -77,7 +82,8 @@ intervals, and a fallback. Test them with
 go build ./...
 go test -race ./...
 go vet ./...
-test/integration.sh   # real WireGuard in network namespaces, no root, ~8 min
+test/integration.sh   # real WireGuard in network namespaces, no root, ~13 min;
+                      # run it with INITIATOR=a and INITIATOR=b to cover both roles
 ```
 
 ## Deploy
