@@ -66,6 +66,11 @@ timestamps, each labelled with `pair`, `interface` and `role`, plus
 behind when the daemon stops, so alert on its age
 (`node_textfile_mtime_seconds`) as well as on its contents.
 
+`monitoring/wgrekey.rules.yml` has Prometheus alert rules for those series:
+a daemon that stopped reporting, a pair that has not rotated for three
+intervals, and a fallback. Test them with
+`promtool test rules monitoring/wgrekey.test.yml`.
+
 ## Build and test
 
 ```sh

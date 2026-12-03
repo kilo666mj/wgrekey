@@ -18,6 +18,9 @@ gitignored `ansible/inventory`, `ansible/host_vars/*.yml` or
 ML-KEM, HKDF and HMAC. Never log, serve or write key material to disk. After
 changing the exchange or the fallback rule, run `test/integration.sh` as well.
 
+When the metrics in `internal/metrics` change, update
+`monitoring/wgrekey.rules.yml` and its promtool test with them.
+
 Deploy with `ansible/playbook.yml`, which verifies that `/version` reports the
 deployed commit. Run `ansible-playbook --syntax-check playbook.yml` after
 playbook changes.

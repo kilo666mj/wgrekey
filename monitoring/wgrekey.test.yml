@@ -1,0 +1,151 @@
+# promtool test rules wgrekey.test.yml
+rule_files:
+  - wgrekey.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # A healthy pair: file written continuously, rotating every 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x60'
+      - series: 'node_textfile_mtime_seconds{instance="a:9100", job="node", file="/var/lib/prometheus/node-exporter/wgrekey.prom"}'
+        values: '0+60x60'
+      - series: 'wgrekey_start_time_seconds{instance="a:9100", job="node"}'
+        values: '0x60'
+      - series: 'wgrekey_rotation_interval_seconds{instance="a:9100", job="node"}'
+        values: '600x60'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="wg0-b", interface="wg0", role="initiator"}'
+        values: '0x9 600x9 1200x9 1800x9 2400x9 3000x9 3600'
+      - series: 'wgrekey_pair_fallbacks_total{instance="a:9100", job="node", pair="wg0-b", interface="wg0", role="initiator"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WgrekeyNotReporting
+      - eval_time: 60m
+        alertname: WgrekeyPairNotRotating
+      - eval_time: 60m
+        alertname: WgrekeyPairFellBack
+
+  # The daemon stops at minute 10: the file's time stands still.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x30'
+      - series: 'node_textfile_mtime_seconds{instance="a:9100", job="node", file="/var/lib/prometheus/node-exporter/wgrekey.prom"}'
+        values: '0+60x10 600x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WgrekeyNotReporting
+      - eval_time: 18m
+        alertname: WgrekeyNotReporting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: a:9100
+              job: node
+              nodename: a.example.com
+              file: /var/lib/prometheus/node-exporter/wgrekey.prom
+            exp_annotations:
+              summary: 'wgrekey on a.example.com has stopped reporting'
+              description: >-
+                The wgrekey metrics file on a.example.com was last written
+                8m 0s ago; the daemon rewrites it every
+                15 seconds. Its WireGuard pairs keep their current keys and stop
+                rotating. Check `systemctl status wgrekey` there.
+
+  # One pair rotated once at minute 10 and never again; another never rotated
+  # since the daemon started at minute 0. Both must fire after three intervals
+  # plus the hold time, and not before.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x60'
+      - series: 'wgrekey_start_time_seconds{instance="a:9100", job="node"}'
+        values: '0x60'
+      - series: 'wgrekey_rotation_interval_seconds{instance="a:9100", job="node"}'
+        values: '600x60'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="once", interface="wg0", role="initiator"}'
+        values: '0x9 600x50'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="never", interface="wg1", role="responder"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WgrekeyPairNotRotating
+      - eval_time: 37m
+        alertname: WgrekeyPairNotRotating
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: a:9100
+              job: node
+              nodename: a.example.com
+              pair: never
+              interface: wg1
+              role: responder
+            exp_annotations:
+              summary: 'wgrekey pair never on a.example.com is not rotating'
+              description: >-
+                never (wg1, responder) on
+                a.example.com has not rotated its preshared key for
+                37m 0s. The tunnel is no weaker than its
+                static preshared key, but has lost forward secrecy for the
+                post-quantum part. Check that wgrekey runs on both ends and that
+                the initiator can reach the responder's exchange port through the
+                tunnel.
+      - eval_time: 47m
+        alertname: WgrekeyPairNotRotating
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a:9100, job: node, nodename: a.example.com, pair: never, interface: wg1, role: responder}
+            exp_annotations:
+              summary: 'wgrekey pair never on a.example.com is not rotating'
+              description: "never (wg1, responder) on a.example.com has not rotated its preshared key for 47m 0s. The tunnel is no weaker than its static preshared key, but has lost forward secrecy for the post-quantum part. Check that wgrekey runs on both ends and that the initiator can reach the responder's exchange port through the tunnel."
+          - exp_labels: {severity: warning, instance: a:9100, job: node, nodename: a.example.com, pair: once, interface: wg0, role: initiator}
+            exp_annotations:
+              summary: 'wgrekey pair once on a.example.com is not rotating'
+              description: "once (wg0, initiator) on a.example.com has not rotated its preshared key for 37m 0s. The tunnel is no weaker than its static preshared key, but has lost forward secrecy for the post-quantum part. Check that wgrekey runs on both ends and that the initiator can reach the responder's exchange port through the tunnel."
+
+  # A restart resets the timestamps; the start time must hold the alert off.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x120'
+      - series: 'wgrekey_start_time_seconds{instance="a:9100", job="node"}'
+        values: '0x89 5400x30'
+      - series: 'wgrekey_rotation_interval_seconds{instance="a:9100", job="node"}'
+        values: '600x120'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="wg0-b", interface="wg0", role="responder"}'
+        values: '0x9 600x9 1200x9 1800x9 2400x9 3000x9 3600x9 4200x9 4800x9 5400x8 0x9 6000x20'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: WgrekeyPairNotRotating
+      - eval_time: 110m
+        alertname: WgrekeyPairNotRotating
+
+  # A fallback raises the counter once; the alert clears 15 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x60'
+      - series: 'wgrekey_pair_fallbacks_total{instance="a:9100", job="node", pair="wg0-b", interface="wg0", role="initiator"}'
+        values: '0x19 1x40'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: WgrekeyPairFellBack
+      - eval_time: 22m
+        alertname: WgrekeyPairFellBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: a:9100
+              job: node
+              nodename: a.example.com
+              pair: wg0-b
+              interface: wg0
+              role: initiator
+            exp_annotations:
+              summary: 'wgrekey pair wg0-b on a.example.com fell back to its root key'
+              description: "No WireGuard handshake completed on the rotated key for wg0-b on a.example.com, so wgrekey reset it to the static preshared key. This is expected after an interface restart on either end or a long network outage; rotation resumes by itself. Repeated fallbacks mean the two ends keep losing agreement."
+      - eval_time: 40m
+        alertname: WgrekeyPairFellBack

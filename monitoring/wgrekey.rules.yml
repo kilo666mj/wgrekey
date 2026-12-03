@@ -1,0 +1,68 @@
+# Alert rules for the wgrekey_* series that wgrekey writes through the node
+# exporter's textfile collector. Every expression joins node_uname_info so the
+# alert carries the host's real name in `nodename`, whatever the scrape
+# address is.
+groups:
+  - name: wgrekey
+    rules:
+      # The metrics file stays behind when the daemon stops, so a stopped
+      # daemon shows as an old file, not as missing series.
+      - alert: WgrekeyNotReporting
+        expr: |
+          (time() - node_textfile_mtime_seconds{file=~".*wgrekey\\.prom"} > 300)
+            * on (instance, job) group_left (nodename) node_uname_info
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'wgrekey on {{ $labels.nodename }} has stopped reporting'
+          description: >-
+            The wgrekey metrics file on {{ $labels.nodename }} was last written
+            {{ $value | humanizeDuration }} ago; the daemon rewrites it every
+            15 seconds. Its WireGuard pairs keep their current keys and stop
+            rotating. Check `systemctl status wgrekey` there.
+
+      # Progress is the last rotation, or the daemon's start while it has not
+      # rotated since: the per-pair timestamps reset at a restart.
+      - alert: WgrekeyPairNotRotating
+        expr: |
+          (
+            time() - (
+                (wgrekey_pair_last_rotation_timestamp_seconds
+                   >= on (instance, job) group_left () wgrekey_start_time_seconds)
+              or
+                (wgrekey_pair_last_rotation_timestamp_seconds * 0
+                   + on (instance, job) group_left () wgrekey_start_time_seconds)
+            )
+            > on (instance, job) group_left () (3 * wgrekey_rotation_interval_seconds)
+          )
+            * on (instance, job) group_left (nodename) node_uname_info
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'wgrekey pair {{ $labels.pair }} on {{ $labels.nodename }} is not rotating'
+          description: >-
+            {{ $labels.pair }} ({{ $labels.interface }}, {{ $labels.role }}) on
+            {{ $labels.nodename }} has not rotated its preshared key for
+            {{ $value | humanizeDuration }}. The tunnel is no weaker than its
+            static preshared key, but has lost forward secrecy for the
+            post-quantum part. Check that wgrekey runs on both ends and that
+            the initiator can reach the responder's exchange port through the
+            tunnel.
+
+      - alert: WgrekeyPairFellBack
+        expr: |
+          (increase(wgrekey_pair_fallbacks_total[15m]) > 0)
+            * on (instance, job) group_left (nodename) node_uname_info
+        labels:
+          severity: warning
+        annotations:
+          summary: 'wgrekey pair {{ $labels.pair }} on {{ $labels.nodename }} fell back to its root key'
+          description: >-
+            No WireGuard handshake completed on the rotated key for
+            {{ $labels.pair }} on {{ $labels.nodename }}, so wgrekey reset it
+            to the static preshared key. This is expected after an interface
+            restart on either end or a long network outage; rotation resumes
+            by itself. Repeated fallbacks mean the two ends keep losing
+            agreement.
