@@ -1,0 +1,2 @@
+[wgrekey]
+wgrekey.example.com ansible_user=root

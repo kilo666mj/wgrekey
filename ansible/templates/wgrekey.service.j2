@@ -1,0 +1,40 @@
+[Unit]
+Description=wgrekey: rotating post-quantum preshared keys for WireGuard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Root, but with CAP_NET_ADMIN only: enough to read and set WireGuard peers
+# and to read the root-owned preshared key files.
+User=root
+EnvironmentFile={{ wgrekey_config_dir }}/wgrekey.env
+ExecStart={{ wgrekey_binary }}
+Restart=on-failure
+RestartSec=5s
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

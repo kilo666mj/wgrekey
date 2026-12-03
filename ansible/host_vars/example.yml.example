@@ -1,0 +1,15 @@
+# Copy to host_vars/<inventory-hostname>.yml (gitignored) or keep it in a
+# private inventory. host_vars outranks group_vars.
+wgrekey_goarch: arm64
+wgrekey_listen_addresses:
+  - 192.0.2.1
+wgrekey_pairs:
+  - name: wg0-peer-b
+    interface: wg0
+    # The peer's WireGuard public key (public, but it identifies the host).
+    peer_public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    # The peer's address inside the tunnel.
+    peer_address: 192.0.2.2
+    # The static preshared key already used by this pair. Only the path is
+    # configured here; the key stays on the host.
+    root_key_file: /etc/wireguard/psk/wg0-peer-b.psk

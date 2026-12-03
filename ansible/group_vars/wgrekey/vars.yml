@@ -1,0 +1,22 @@
+# Committed defaults. This repository may be public: keep real hostnames,
+# addresses and keys in a private inventory or gitignored host_vars files.
+wgrekey_config_dir: /etc/wgrekey
+wgrekey_binary: /usr/local/bin/wgrekey
+# Health and status only; no key material is served.
+wgrekey_listen: "127.0.0.1:8080"
+
+# TCP port for exchanges inside the tunnels. Same on every host.
+wgrekey_port: 51899
+# Local addresses to accept exchanges on: this host's tunnel addresses. An
+# empty list means all addresses, which exposes the port on a public host.
+wgrekey_listen_addresses: []
+wgrekey_rotation_interval: 10m
+wgrekey_fallback_timeout: 240s
+
+# Per host: the pairs this host takes part in. See host_vars/example.yml.example.
+wgrekey_pairs: []
+
+# Built locally and copied to the host.
+wgrekey_goos: linux
+wgrekey_goarch: amd64
+wgrekey_go_toolchain: go1.27.3
