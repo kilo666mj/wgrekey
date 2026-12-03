@@ -13,6 +13,11 @@ wgrekey_listen_addresses: []
 wgrekey_rotation_interval: 10m
 wgrekey_fallback_timeout: 240s
 
+# Pair state in the Prometheus text format for the node exporter's textfile
+# collector. The default is where Debian's prometheus-node-exporter reads.
+# Set to "" on a host without a textfile directory.
+wgrekey_metrics_file: /var/lib/prometheus/node-exporter/wgrekey.prom
+
 # Per host: the pairs this host takes part in. See host_vars/example.yml.example.
 wgrekey_pairs: []
 

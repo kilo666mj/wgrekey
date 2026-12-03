@@ -61,15 +61,15 @@ ip -n b link set wg0 up
 ip netns exec a ping -c1 -W3 192.0.2.2 >/dev/null || fail "tunnel does not work on the root key"
 root_hash=$(hash a "$pub_b")
 
-config() { # <peer public key> <peer address> <own address>
+config() { # <peer public key> <peer address> <own address> <node>
 	cat <<JSON
-{"rotation_interval": "15s", "listen_addresses": ["$3"], "fallback_timeout": "200s",
+{"rotation_interval": "15s", "listen_addresses": ["$3"], "metrics_file": "$WORK/$4.prom", "fallback_timeout": "200s",
  "pairs": [{"name": "test", "interface": "wg0", "peer_public_key": "$1",
             "peer_address": "$2", "root_key_file": "$WORK/root.psk"}]}
 JSON
 }
-config "$pub_b" 192.0.2.2 192.0.2.1 >a.json
-config "$pub_a" 192.0.2.1 192.0.2.2 >b.json
+config "$pub_b" 192.0.2.2 192.0.2.1 a >a.json
+config "$pub_a" 192.0.2.1 192.0.2.2 b >b.json
 for n in a b; do
 	ip netns exec $n ./wgrekey -config $n.json >$n.log 2>&1 &
 	pids+=($!)
@@ -85,6 +85,12 @@ on_root() { [ "$(hash "$1" "$2")" = "$root_hash" ]; }
 log "1. rotation"
 wait_for 40 "both sides rotated twice" rotations_at_least 2
 wait_for 20 "both sides hold the same rotated key" same_rotated_key
+
+metrics_show_rotation() {
+	grep -q '^wgrekey_pair_on_root_key{pair="test",interface="wg0",role="initiator"} 0$' a.prom &&
+		grep -Eq '^wgrekey_pair_rotations_total\{pair="test",interface="wg0",role="responder"\} [1-9]' b.prom
+}
+wait_for 30 "metrics files show the rotation" metrics_show_rotation
 
 log "2. WireGuard handshakes on rotated keys (about 2.5 minutes)"
 sleep 150

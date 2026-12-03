@@ -24,7 +24,10 @@ type File struct {
 	Port uint16 `json:"port"`
 	// ListenAddresses are the local addresses exchanges are accepted on,
 	// normally this host's tunnel addresses. Empty means all addresses.
-	ListenAddresses  []string `json:"listen_addresses"`
+	ListenAddresses []string `json:"listen_addresses"`
+	// MetricsFile, if set, is rewritten every 15 seconds with pair state in
+	// the Prometheus text format, for the node exporter's textfile collector.
+	MetricsFile      string   `json:"metrics_file"`
 	RotationInterval Duration `json:"rotation_interval"`
 	FallbackTimeout  Duration `json:"fallback_timeout"`
 	Pairs            []Pair   `json:"pairs"`
@@ -63,6 +66,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 type Config struct {
 	Port    uint16
 	Listen  []netip.Addr // empty: all addresses
+	Metrics string       // metrics file path, empty for none
 	Options rotate.Options
 	Pairs   []rotate.Pair
 }
@@ -79,7 +83,7 @@ func Load(path string) (*Config, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	cfg := &Config{Port: f.Port, Options: rotate.Options{
+	cfg := &Config{Port: f.Port, Metrics: f.MetricsFile, Options: rotate.Options{
 		RotationInterval: time.Duration(f.RotationInterval),
 		FallbackTimeout:  time.Duration(f.FallbackTimeout),
 	}}

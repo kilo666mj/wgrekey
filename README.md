@@ -56,6 +56,16 @@ public key starts the exchanges; nothing has to be configured for that.
 pair's role, rotation and fallback counts, and whether it is on the root key.
 No key material is logged or served.
 
+With `"metrics_file": "/var/lib/prometheus/node-exporter/wgrekey.prom"` the
+daemon also writes that state every 15 seconds in the Prometheus text format
+for the node exporter's textfile collector: `wgrekey_pair_rotations_total`,
+`wgrekey_pair_fallbacks_total`, `wgrekey_pair_on_root_key`,
+`wgrekey_pair_failing` and the last rotation, fallback and handshake
+timestamps, each labelled with `pair`, `interface` and `role`, plus
+`wgrekey_start_time_seconds` (the per-pair values reset at a restart). The file stays
+behind when the daemon stops, so alert on its age
+(`node_textfile_mtime_seconds`) as well as on its contents.
+
 ## Build and test
 
 ```sh

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kilo666mj/wgrekey/internal/config"
+	"github.com/kilo666mj/wgrekey/internal/metrics"
 	"github.com/kilo666mj/wgrekey/internal/rotate"
 	"github.com/kilo666mj/wgrekey/internal/server"
 	"github.com/kilo666mj/wgrekey/internal/wg"
@@ -88,6 +89,9 @@ func run(args []string) error {
 	defer stop()
 
 	go mgr.Run(ctx)
+	if cfg.Metrics != "" {
+		go writeMetrics(ctx, cfg.Metrics, mgr, logger)
+	}
 	for _, l := range exchanges {
 		go serveExchanges(l, mgr)
 	}
@@ -111,6 +115,28 @@ func run(args []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), *shutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// writeMetrics keeps the metrics file current. A monitor can tell a stopped
+// daemon from the file's age, so it is rewritten even when nothing changed.
+func writeMetrics(ctx context.Context, path string, mgr *rotate.Manager, logger *slog.Logger) {
+	opts := mgr.Options()
+	info := metrics.Info{Version: version, Started: time.Now(), RotationInterval: opts.RotationInterval, FallbackTimeout: opts.FallbackTimeout}
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	failed := false
+	for {
+		err := metrics.Write(path, info, mgr.Status())
+		if err != nil && !failed {
+			logger.Warn("write metrics file", "path", path, "err", err.Error())
+		}
+		failed = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // serveExchanges answers exchanges until l is closed. A few at a time is

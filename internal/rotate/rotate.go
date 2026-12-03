@@ -164,6 +164,9 @@ func (m *Manager) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+// Options returns the options in use, with defaults filled in.
+func (m *Manager) Options() Options { return m.opts }
+
 // Status returns the state of every pair.
 func (m *Manager) Status() []Status {
 	out := make([]Status, 0, len(m.pairs))
