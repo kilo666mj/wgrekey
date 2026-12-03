@@ -60,6 +60,18 @@
         mode: "0640"
       notify: Restart wgrekey
 
+    # Fails on SaveConfig = true (wg-quick would write rotated keys to disk)
+    # and on a root key file that differs from the configured PresharedKey.
+    - name: Check each pair's WireGuard configuration
+      ansible.builtin.script:
+        cmd: >-
+          files/check-pair.sh {{ item.interface | quote }}
+          {{ item.peer_public_key | quote }} {{ item.root_key_file | quote }}
+      loop: "{{ wgrekey_pairs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
     - name: Install configuration
       ansible.builtin.template:
         src: templates/wgrekey.config.json.j2

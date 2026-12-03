@@ -26,14 +26,12 @@ func TestLoad(t *testing.T) {
 	psk := write(t, "root.psk", testKey+"\n")
 	cfg, err := Load(write(t, "config.json", `{
 		"rotation_interval": "5m",
-		"listen_addresses": ["192.0.2.1"],
 		"pairs": [{"interface": "wg0", "peer_public_key": "`+testKey+`",
 		           "peer_address": "192.0.2.2", "root_key_file": "`+psk+`"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != DefaultPort || cfg.Options.RotationInterval != 5*time.Minute ||
-		len(cfg.Listen) != 1 || cfg.Listen[0].String() != "192.0.2.1" {
+	if cfg.Port != DefaultPort || cfg.Options.RotationInterval != 5*time.Minute {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	p := cfg.Pairs[0]
@@ -55,7 +53,7 @@ func TestLoadRejects(t *testing.T) {
 		"bad address":      pair(testKey, "peer.example.com", good),
 		"missing key file": pair(testKey, "192.0.2.2", "/nonexistent/psk"),
 		"zero root key":    pair(testKey, "192.0.2.2", write(t, "zero.psk", zeroKey)),
-		"bad listen":       `{"listen_addresses": ["wg0"], "pairs": []}`,
+		"listen addresses": `{"listen_addresses": ["192.0.2.1"], "pairs": []}`,
 		"bad duration":     `{"rotation_interval": 600, "pairs": []}`,
 	}
 	for name, body := range cases {

@@ -17,9 +17,12 @@ HMAC-SHA256.
 ## Transport
 
 TCP inside the tunnel, to the peer's tunnel address. Both the listener and the
-dialer are bound to the WireGuard interface (`SO_BINDTODEVICE`). The responder
-accepts a connection only when its source address is inside the AllowedIPs of
-the peer named in the first message. One exchange per connection, with a
+dialer are bound to the WireGuard interface (`SO_BINDTODEVICE`), one listener
+per interface. The responder answers only the pair that is configured for the
+interface the connection arrived on, the source address and the initiator key
+in the first message together, and only when that source address is inside
+the peer's AllowedIPs. At most two exchanges per source address and 16 per
+interface are in progress at a time; further connections are closed. One exchange per connection, with a
 deadline of 10 seconds.
 
 ## Messages

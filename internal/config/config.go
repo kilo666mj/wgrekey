@@ -22,9 +22,6 @@ type File struct {
 	// Port is the TCP port exchanges are accepted on and peers are dialled
 	// at, so it must be the same on both ends of every pair. Default 51899.
 	Port uint16 `json:"port"`
-	// ListenAddresses are the local addresses exchanges are accepted on,
-	// normally this host's tunnel addresses. Empty means all addresses.
-	ListenAddresses []string `json:"listen_addresses"`
 	// MetricsFile, if set, is rewritten every 15 seconds with pair state in
 	// the Prometheus text format, for the node exporter's textfile collector.
 	MetricsFile      string   `json:"metrics_file"`
@@ -65,8 +62,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 // Config is the validated configuration.
 type Config struct {
 	Port    uint16
-	Listen  []netip.Addr // empty: all addresses
-	Metrics string       // metrics file path, empty for none
+	Metrics string // metrics file path, empty for none
 	Options rotate.Options
 	Pairs   []rotate.Pair
 }
@@ -89,13 +85,6 @@ func Load(path string) (*Config, error) {
 	}}
 	if cfg.Port == 0 {
 		cfg.Port = DefaultPort
-	}
-	for _, a := range f.ListenAddresses {
-		addr, err := netip.ParseAddr(a)
-		if err != nil {
-			return nil, fmt.Errorf("%s: listen_addresses: %w", path, err)
-		}
-		cfg.Listen = append(cfg.Listen, addr)
 	}
 	if len(f.Pairs) == 0 {
 		return nil, fmt.Errorf("%s: no pairs configured", path)

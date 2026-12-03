@@ -264,14 +264,16 @@ func (m *Manager) initiate(ctx context.Context, p *pair, st PeerState) error {
 	return m.dev.SetPSK(p.Interface, p.Peer, next)
 }
 
-// HandleConn answers one exchange as the responder and closes conn.
-func (m *Manager) HandleConn(conn net.Conn) {
+// HandleConn answers one exchange as the responder and closes conn. iface is
+// the WireGuard interface the connection arrived on; only that interface's
+// pairs are considered.
+func (m *Manager) HandleConn(iface string, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	remote, err := remoteAddr(conn)
 	if err != nil {
 		return
 	}
-	if !m.knownAddr(remote) {
+	if !m.knownAddr(iface, remote) {
 		return // not a configured peer: say nothing
 	}
 	if err := conn.SetDeadline(time.Now().Add(m.opts.ExchangeTimeout)); err != nil {
@@ -283,7 +285,7 @@ func (m *Manager) HandleConn(conn net.Conn) {
 		return
 	}
 	for _, p := range m.pairs {
-		if p.Peer != hello.Initiator {
+		if p.Interface != iface || p.Peer != hello.Initiator || p.PeerAddr != remote {
 			continue
 		}
 		handled, err := m.respond(conn, p, hello, remote)
@@ -328,12 +330,12 @@ func (m *Manager) respond(conn net.Conn, p *pair, hello *proto.Hello, remote net
 	return true, m.dev.SetPSK(p.Interface, p.Peer, next)
 }
 
-// knownAddr reports whether addr is the tunnel address of a configured peer.
-// It is a cheap filter before any parsing; the allowed-IPs check in respond
-// is the one tied to the kernel's routing.
-func (m *Manager) knownAddr(addr netip.Addr) bool {
+// knownAddr reports whether addr is the tunnel address of a peer configured
+// on iface. It is a cheap filter before any parsing; the allowed-IPs check in
+// respond is the one tied to the kernel's routing.
+func (m *Manager) knownAddr(iface string, addr netip.Addr) bool {
 	for _, p := range m.pairs {
-		if p.PeerAddr == addr {
+		if p.Interface == iface && p.PeerAddr == addr {
 			return true
 		}
 	}

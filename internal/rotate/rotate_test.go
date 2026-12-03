@@ -62,6 +62,7 @@ func (c addrConn) RemoteAddr() net.Addr { return c.remote }
 type fakeNet struct {
 	responder *Manager
 	from      netip.Addr // source address the responder sees
+	via       string     // interface the responder sees it on; "" is wg0
 	probes    int
 	dialErr   error
 	wg        sync.WaitGroup
@@ -73,7 +74,11 @@ func (n *fakeNet) Dial(context.Context, string, netip.Addr) (net.Conn, error) {
 	}
 	a, b := net.Pipe()
 	n.wg.Go(func() {
-		n.responder.HandleConn(addrConn{b, net.TCPAddrFromAddrPort(netip.AddrPortFrom(n.from, 40000))})
+		via := n.via
+		if via == "" {
+			via = "wg0"
+		}
+		n.responder.HandleConn(via, addrConn{b, net.TCPAddrFromAddrPort(netip.AddrPortFrom(n.from, 40000))})
 	})
 	return a, nil
 }
@@ -274,8 +279,9 @@ func TestResponderRejects(t *testing.T) {
 		"source outside allowed IPs": func(w *world) {
 			w.devR.set(func(s *PeerState) { s.AllowedIPs = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")} })
 		},
-		"unknown source address": func(w *world) { w.netI.from = netip.MustParseAddr("203.0.113.9") },
-		"no preshared key":       func(w *world) { w.devR.set(func(s *PeerState) { s.PSK = proto.Key{} }) },
+		"unknown source address":       func(w *world) { w.netI.from = netip.MustParseAddr("203.0.113.9") },
+		"arrived on another interface": func(w *world) { w.netI.via = "wg1" },
+		"no preshared key":             func(w *world) { w.devR.set(func(s *PeerState) { s.PSK = proto.Key{} }) },
 		"responder is the lower key": func(w *world) {
 			w.devR.set(func(s *PeerState) { s.Local = proto.Key{0} })
 		},

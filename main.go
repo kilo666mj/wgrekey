@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -61,19 +61,6 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	listenOn := cfg.Listen
-	if len(listenOn) == 0 {
-		listenOn = []netip.Addr{{}}
-	}
-	var exchanges []net.Listener
-	for _, addr := range listenOn {
-		l, err := wg.Listen(context.Background(), addr, cfg.Port)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = l.Close() }()
-		exchanges = append(exchanges, l)
-	}
 
 	srv := &http.Server{
 		Addr:              *listen,
@@ -92,8 +79,12 @@ func run(args []string) error {
 	if cfg.Metrics != "" {
 		go writeMetrics(ctx, cfg.Metrics, mgr, logger)
 	}
-	for _, l := range exchanges {
-		go serveExchanges(l, mgr)
+	listening := map[string]bool{}
+	for _, p := range cfg.Pairs {
+		if !listening[p.Interface] {
+			listening[p.Interface] = true
+			go listenExchanges(ctx, p.Interface, cfg.Port, mgr, logger)
+		}
 	}
 
 	errc := make(chan error, 1)
@@ -139,10 +130,97 @@ func writeMetrics(ctx context.Context, path string, mgr *rotate.Manager, logger 
 	}
 }
 
-// serveExchanges answers exchanges until l is closed. A few at a time is
-// plenty: each pair rotates once per interval.
-func serveExchanges(l net.Listener, mgr *rotate.Manager) {
-	slots := make(chan struct{}, 16)
+// listenExchanges keeps an exchange listener open on iface until ctx is done.
+// A listener stays bound to the device it was opened on, so it is reopened
+// when the interface goes away or is recreated (wg-quick down and up).
+func listenExchanges(ctx context.Context, iface string, port uint16, mgr *rotate.Manager, logger *slog.Logger) {
+	const recheck = 5 * time.Second
+	wait := func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(recheck):
+		}
+	}
+	warned := false
+	for ctx.Err() == nil {
+		ifi, err := net.InterfaceByName(iface)
+		var l net.Listener
+		if err == nil {
+			l, err = wg.Listen(ctx, iface, port)
+		}
+		if err != nil {
+			if !warned {
+				logger.Warn("exchange listener not open", "interface", iface, "err", err.Error())
+				warned = true
+			}
+			wait()
+			continue
+		}
+		if warned {
+			logger.Info("exchange listener open", "interface", iface)
+			warned = false
+		}
+		served := make(chan struct{})
+		go func() {
+			defer func() { _ = l.Close() }()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-served:
+					return
+				case <-time.After(recheck):
+				}
+				if cur, err := net.InterfaceByName(iface); err != nil || cur.Index != ifi.Index {
+					return
+				}
+			}
+		}()
+		serveExchanges(l, iface, mgr)
+		close(served)
+	}
+}
+
+// Each pair rotates once per interval, so a few connections at a time is
+// plenty. The per-source limit keeps one peer from taking every slot.
+const (
+	maxExchanges          = 16
+	maxExchangesPerSource = 2
+)
+
+// admission counts the exchanges in progress on one listener.
+type admission struct {
+	mu       sync.Mutex
+	total    int
+	bySource map[string]int
+}
+
+func (a *admission) enter(source string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.total >= maxExchanges || a.bySource[source] >= maxExchangesPerSource {
+		return false
+	}
+	if a.bySource == nil {
+		a.bySource = map[string]int{}
+	}
+	a.total++
+	a.bySource[source]++
+	return true
+}
+
+func (a *admission) leave(source string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.total--
+	if a.bySource[source]--; a.bySource[source] == 0 {
+		delete(a.bySource, source)
+	}
+}
+
+// serveExchanges answers exchanges that arrive on iface until l is closed.
+func serveExchanges(l net.Listener, iface string, mgr *rotate.Manager) {
+	var adm admission
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -152,15 +230,15 @@ func serveExchanges(l net.Listener, mgr *rotate.Manager) {
 			time.Sleep(time.Second)
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-			go func() {
-				defer func() { <-slots }()
-				mgr.HandleConn(conn)
-			}()
-		default:
+		source, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+		if !adm.enter(source) {
 			_ = conn.Close()
+			continue
 		}
+		go func() {
+			defer adm.leave(source)
+			mgr.HandleConn(iface, conn)
+		}()
 	}
 }
 
