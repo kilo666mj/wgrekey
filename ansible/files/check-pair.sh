@@ -4,6 +4,8 @@
 # Checks a pair's wg-quick configuration before wgrekey manages it. Prints
 # only a verdict, never a key.
 #   - SaveConfig = true would make wg-quick write rotated keys to disk.
+#   - The peer must have a PresharedKey in the configuration, or an interface
+#     restart would bring it up without one and wgrekey would not rotate it.
 #   - The root key file must hold the PresharedKey that the configuration
 #     gives this peer, or a fallback would install a key the peer lacks.
 set -eu
@@ -25,7 +27,7 @@ psk=$(awk -v pub="$2" '
 		if (k == "presharedkey") psk = v
 	}
 	END { flush() }' "$conf")
-[ -n "$psk" ] || { echo "skipped: $conf sets no PresharedKey for this peer"; exit 0; }
+[ -n "$psk" ] || { echo "FAIL: $conf sets no PresharedKey for this peer"; exit 1; }
 if [ "$psk" != "$(tr -d '[:space:]' <"$3")" ]; then
 	echo "FAIL: $3 differs from the PresharedKey for this peer in $conf"
 	exit 1

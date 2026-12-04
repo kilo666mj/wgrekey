@@ -46,6 +46,12 @@ func run(args []string) error {
 		return nil
 	}
 
+	// The netlink library reads NLDEBUG at package init and would print every
+	// message, keys included, to stderr. Unsetting it here would be too late.
+	if os.Getenv("NLDEBUG") != "" {
+		return errors.New("NLDEBUG is set: netlink debugging would log key material; unset it")
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	cfg, err := config.Load(*configPath)

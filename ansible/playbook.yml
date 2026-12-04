@@ -61,7 +61,8 @@
       notify: Restart wgrekey
 
     # Fails on SaveConfig = true (wg-quick would write rotated keys to disk)
-    # and on a root key file that differs from the configured PresharedKey.
+    # on a peer without a PresharedKey, and on a root key file that differs
+    # from the configured PresharedKey.
     - name: Check each pair's WireGuard configuration
       ansible.builtin.script:
         cmd: >-

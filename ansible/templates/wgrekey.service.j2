@@ -9,6 +9,8 @@ Type=simple
 # and to read the root-owned preshared key files.
 User=root
 EnvironmentFile={{ wgrekey_config_dir }}/wgrekey.env
+# Netlink debugging would write every WireGuard key to the journal.
+UnsetEnvironment=NLDEBUG
 ExecStart={{ wgrekey_binary }}
 Restart=on-failure
 RestartSec=5s
@@ -39,6 +41,8 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 LimitCORE=0
+# Rotated keys must not reach disk through swap.
+MemorySwapMax=0
 
 [Install]
 WantedBy=multi-user.target
