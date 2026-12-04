@@ -31,7 +31,10 @@ ML-KEM, HKDF and HMAC, and it has had no outside review.
 - Each root key file holds the same key as `PresharedKey` for that peer in
   the WireGuard configuration. If they differ, rotation works until the first
   fallback, and then the pair stays down. The Ansible playbook checks both of
-  these for wg-quick interfaces.
+  these for wg-quick interfaces, and that the peer has a `PresharedKey` there.
+- `NLDEBUG` must not be set: the netlink library would log every key.
+  wgrekey refuses to start with it, and the systemd unit unsets it. The unit
+  also sets `MemorySwapMax=0` (cgroup v2) to keep rotated keys out of swap.
 
 ## Configuration
 
