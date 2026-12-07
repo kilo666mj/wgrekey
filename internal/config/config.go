@@ -27,7 +27,10 @@ type File struct {
 	MetricsFile      string   `json:"metrics_file"`
 	RotationInterval Duration `json:"rotation_interval"`
 	FallbackTimeout  Duration `json:"fallback_timeout"`
-	Pairs            []Pair   `json:"pairs"`
+	// PathDownTimeout is how long a pair on the root key may go without a
+	// handshake, while sending, before it is reported as path down.
+	PathDownTimeout Duration `json:"path_down_timeout"`
+	Pairs           []Pair   `json:"pairs"`
 }
 
 // Pair is one (interface, peer) pair.
@@ -82,6 +85,7 @@ func Load(path string) (*Config, error) {
 	cfg := &Config{Port: f.Port, Metrics: f.MetricsFile, Options: rotate.Options{
 		RotationInterval: time.Duration(f.RotationInterval),
 		FallbackTimeout:  time.Duration(f.FallbackTimeout),
+		PathDownTimeout:  time.Duration(f.PathDownTimeout),
 	}}
 	if cfg.Port == 0 {
 		cfg.Port = DefaultPort

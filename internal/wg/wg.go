@@ -52,6 +52,8 @@ func (c *Client) Peer(iface string, peer proto.Key) (rotate.PeerState, error) {
 			Local:         proto.Key(dev.PublicKey),
 			PSK:           proto.Key(p.PresharedKey),
 			LastHandshake: p.LastHandshakeTime,
+			TxBytes:       p.TransmitBytes,
+			RxBytes:       p.ReceiveBytes,
 		}
 		for _, n := range p.AllowedIPs {
 			if pfx, err := netip.ParsePrefix(n.String()); err == nil {

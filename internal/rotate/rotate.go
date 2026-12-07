@@ -22,6 +22,8 @@ type PeerState struct {
 	PSK           proto.Key // zero when no preshared key is set
 	LastHandshake time.Time // zero when there has been none
 	AllowedIPs    []netip.Prefix
+	TxBytes       int64 // bytes sent to the peer; resets with the interface
+	RxBytes       int64 // bytes received from the peer; resets with the interface
 }
 
 // Device reads and changes WireGuard kernel state.
@@ -53,6 +55,8 @@ type Options struct {
 	RotationInterval time.Duration // default 10m
 	RetryInterval    time.Duration // default 1m, after a failed exchange
 	FallbackTimeout  time.Duration // default 240s, minimum MinFallbackTimeout
+	PathDownTimeout  time.Duration // default 10m, must exceed FallbackTimeout
+	PathWindow       time.Duration // default 1m, transfer counter sampling window
 	ProbeInterval    time.Duration // default 20s
 	Tick             time.Duration // default 5s
 	ExchangeTimeout  time.Duration // default 10s
@@ -73,6 +77,8 @@ func (o *Options) defaults() error {
 	def(&o.RotationInterval, 10*time.Minute)
 	def(&o.RetryInterval, time.Minute)
 	def(&o.FallbackTimeout, 240*time.Second)
+	def(&o.PathDownTimeout, 10*time.Minute)
+	def(&o.PathWindow, time.Minute)
 	def(&o.ProbeInterval, 20*time.Second)
 	def(&o.Tick, 5*time.Second)
 	def(&o.ExchangeTimeout, 10*time.Second)
@@ -83,6 +89,9 @@ func (o *Options) defaults() error {
 	if o.FallbackTimeout < MinFallbackTimeout {
 		return fmt.Errorf("fallback timeout %s is below the minimum %s", o.FallbackTimeout, MinFallbackTimeout)
 	}
+	if o.PathDownTimeout <= o.FallbackTimeout {
+		return fmt.Errorf("path-down timeout %s must be longer than the fallback timeout %s", o.PathDownTimeout, o.FallbackTimeout)
+	}
 	return nil
 }
 
@@ -92,6 +101,7 @@ type Status struct {
 	Interface     string    `json:"interface"`
 	Role          string    `json:"role"`
 	OnRootKey     bool      `json:"on_root_key"`
+	PathDown      bool      `json:"path_down"`
 	Rotations     uint64    `json:"rotations"`
 	Fallbacks     uint64    `json:"fallbacks"`
 	LastRotation  time.Time `json:"last_rotation,omitzero"`
@@ -109,6 +119,20 @@ type pair struct {
 	lastProbe    time.Time
 	nextRotation time.Time
 	status       Status
+
+	// Transitions that are logged once when they end; zero when not active.
+	failingSince  time.Time // first failure of the current failing episode
+	fellBackAt    time.Time // first fallback not yet followed by a confirmed rotation
+	pathDownSince time.Time // when path down was detected
+
+	// sample is the kernel's transfer counters at the start of the current
+	// path observation window; zero at start and after a failed read.
+	sample counters
+}
+
+type counters struct {
+	tx, rx int64
+	at     time.Time
 }
 
 // Manager runs all pairs.
@@ -188,9 +212,12 @@ func (m *Manager) step(ctx context.Context, p *pair) {
 	st, err := m.dev.Peer(p.Interface, p.Peer)
 	if err != nil {
 		// Interface or peer missing, for example during a wg-quick restart.
+		p.sample = counters{}
 		m.fail(p, fmt.Errorf("read kernel state: %w", err))
 		return
 	}
+	// Runs after the fallback rule and any exchange below, still under p.mu.
+	defer m.observe(p, st, now)
 	initiator := proto.IsInitiator(st.Local, p.Peer)
 	p.status.Role = "responder"
 	if initiator {
@@ -223,6 +250,9 @@ func (m *Manager) step(ctx context.Context, p *pair) {
 			p.status.OnRootKey = true
 			p.status.Fallbacks++
 			p.status.LastFallback = now
+			if p.fellBackAt.IsZero() {
+				p.fellBackAt = now
+			}
 			// Give the pair time to handshake on the root key first.
 			p.nextRotation = now.Add(m.opts.RetryInterval)
 			m.logger.Warn("no handshake on rotated key, fell back to root key",
@@ -344,7 +374,10 @@ func (m *Manager) knownAddr(iface string, addr netip.Addr) bool {
 
 // rotated and fail are called with p.mu held.
 func (m *Manager) rotated(p *pair, now time.Time) {
-	if p.status.LastError != "" || p.status.Rotations == 0 {
+	// The first rotation is logged here; an end of a failing episode or of
+	// a fallback is logged once by observe instead, and routine rotations
+	// stay quiet.
+	if p.status.Rotations == 0 && p.failingSince.IsZero() && p.fellBackAt.IsZero() {
 		m.logger.Info("rotating", "pair", p.Name)
 	}
 	p.status.Rotations++
@@ -357,11 +390,98 @@ func (m *Manager) rotated(p *pair, now time.Time) {
 
 func (m *Manager) fail(p *pair, err error) {
 	msg := err.Error()
+	if p.failingSince.IsZero() {
+		p.failingSince = m.opts.Now()
+	}
 	if p.status.LastError != msg {
 		m.logger.Warn("pair failing", "pair", p.Name, "err", msg)
 	}
 	p.status.LastError = msg
 }
+
+// observe is called with p.mu held at the end of every step that read the
+// kernel. It updates the path-down state and logs, at most once per step, the
+// end of a fallback, a failing episode or a path-down state.
+func (m *Manager) observe(p *pair, st PeerState, now time.Time) {
+	m.observePath(p, st, now)
+
+	// Several states can end in the same step; one line reports all of
+	// them, under the message of the first in this order.
+	var msg string
+	var fields []any
+	report := func(m string, kv ...any) {
+		if msg == "" {
+			msg = m
+		}
+		fields = append(fields, kv...)
+	}
+	// A fallback ends with a handshake on a key rotated after it. Until
+	// then a cleared failure is held back so that it is reported here.
+	if !p.fellBackAt.IsZero() && !p.status.OnRootKey &&
+		p.status.LastRotation.After(p.fellBackAt) && st.LastHandshake.After(p.status.LastRotation) {
+		report("rotation resumed after fallback",
+			"since_fallback", age(now, p.fellBackAt), "fallbacks", p.status.Fallbacks)
+		p.fellBackAt = time.Time{}
+	}
+	if !p.failingSince.IsZero() && p.status.LastError == "" && p.fellBackAt.IsZero() {
+		report("pair recovered", "failing_for", age(now, p.failingSince))
+		p.failingSince = time.Time{}
+	}
+	if !p.pathDownSince.IsZero() && !p.status.PathDown {
+		report("handshake completed, path to peer works again", "path_down_for", age(now, p.pathDownSince))
+		p.pathDownSince = time.Time{}
+	}
+	if msg != "" {
+		m.logger.Info(msg, append([]any{"pair", p.Name}, fields...)...)
+	}
+}
+
+// observePath applies the path-down rule from docs/protocol.md: on the root
+// key, no handshake for PathDownTimeout, and over one PathWindow the kernel
+// sent to the peer but received nothing. It ends when a handshake completes
+// or the pair leaves the root key.
+func (m *Manager) observePath(p *pair, st PeerState, now time.Time) {
+	since := st.LastHandshake
+	if since.Before(p.watchStart) {
+		since = p.watchStart
+	}
+	stale := p.status.OnRootKey && now.Sub(since) >= m.opts.PathDownTimeout
+
+	cur := counters{tx: st.TxBytes, rx: st.RxBytes, at: now}
+	var sending bool
+	var dtx, drx int64
+	switch {
+	case p.sample.at.IsZero() || cur.tx < p.sample.tx || cur.rx < p.sample.rx:
+		// First sample, or the counters went back (interface recreated):
+		// start a new window.
+		p.sample = cur
+	case now.Sub(p.sample.at) >= m.opts.PathWindow:
+		dtx, drx = cur.tx-p.sample.tx, cur.rx-p.sample.rx
+		sending = dtx > 0 && drx == 0
+		p.sample = cur
+	}
+
+	if p.status.PathDown {
+		if !stale {
+			p.status.PathDown = false // pathDownSince is cleared by observe
+		}
+		return
+	}
+	if !stale || !sending {
+		return
+	}
+	p.status.PathDown = true
+	p.pathDownSince = now
+	last := "never"
+	if !st.LastHandshake.IsZero() {
+		last = age(now, st.LastHandshake)
+	}
+	m.logger.Warn("no handshake on root key while sending: path to peer is broken below WireGuard, or the peer is down",
+		"pair", p.Name, "since_handshake", last, "tx_bytes", dtx, "rx_bytes", drx,
+		"window", m.opts.PathWindow.String())
+}
+
+func age(now, t time.Time) string { return now.Sub(t).Round(time.Second).String() }
 
 func remoteAddr(conn net.Conn) (netip.Addr, error) {
 	ap, err := netip.ParseAddrPort(conn.RemoteAddr().String())

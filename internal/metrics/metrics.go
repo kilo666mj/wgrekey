@@ -20,6 +20,7 @@ type Info struct {
 	Started          time.Time
 	RotationInterval time.Duration
 	FallbackTimeout  time.Duration
+	PathDownTimeout  time.Duration
 }
 
 type gauge struct {
@@ -50,6 +51,8 @@ var pairMetrics = []gauge{
 		func(s rotate.Status) float64 { return flag(s.OnRootKey) }},
 	{"wgrekey_pair_failing", "1 when the pair's last exchange or kernel read failed.", "gauge",
 		func(s rotate.Status) float64 { return flag(s.LastError != "") }},
+	{"wgrekey_pair_path_down", "1 when the pair is on the root key, has had no handshake for the path-down timeout and sends to the peer without receiving: the network path or the peer is down, not the keys.", "gauge",
+		func(s rotate.Status) float64 { return flag(s.PathDown) }},
 	{"wgrekey_pair_last_rotation_timestamp_seconds", "Time of the last successful rotation, 0 if none.", "gauge",
 		func(s rotate.Status) float64 { return unix(s.LastRotation) }},
 	{"wgrekey_pair_last_fallback_timestamp_seconds", "Time of the last fallback, 0 if none.", "gauge",
@@ -76,6 +79,8 @@ func Render(info Info, pairs []rotate.Status) []byte {
 	fmt.Fprintf(&b, "wgrekey_rotation_interval_seconds %s\n", num(info.RotationInterval.Seconds()))
 	head("wgrekey_fallback_timeout_seconds", "Configured fallback timeout.", "gauge")
 	fmt.Fprintf(&b, "wgrekey_fallback_timeout_seconds %s\n", num(info.FallbackTimeout.Seconds()))
+	head("wgrekey_path_down_timeout_seconds", "Configured path-down timeout.", "gauge")
+	fmt.Fprintf(&b, "wgrekey_path_down_timeout_seconds %s\n", num(info.PathDownTimeout.Seconds()))
 	for _, m := range pairMetrics {
 		head(m.name, m.help, m.typ)
 		for _, p := range pairs {

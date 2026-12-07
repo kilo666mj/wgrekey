@@ -11,17 +11,21 @@ import (
 )
 
 func TestRender(t *testing.T) {
-	out := string(Render(Info{Version: "v1", Started: time.Unix(1_799_999_000, 0), RotationInterval: 10 * time.Minute, FallbackTimeout: 240 * time.Second},
+	out := string(Render(Info{Version: "v1", Started: time.Unix(1_799_999_000, 0), RotationInterval: 10 * time.Minute, FallbackTimeout: 240 * time.Second, PathDownTimeout: 10 * time.Minute},
 		[]rotate.Status{
 			{Name: "wg0-b", Interface: "wg0", Role: "initiator", Rotations: 3, Fallbacks: 1,
 				LastRotation: time.Unix(1_800_000_000, 500_000_000), LastError: "x"},
-			{Name: `we"ird`, Interface: "wg1", Role: "responder", OnRootKey: true},
+			{Name: `we"ird`, Interface: "wg1", Role: "responder", OnRootKey: true, PathDown: true},
 		}))
 	for _, want := range []string{
 		`wgrekey_info{version="v1"} 1`,
 		`wgrekey_start_time_seconds 1799999000`,
 		`wgrekey_rotation_interval_seconds 600`,
 		`wgrekey_fallback_timeout_seconds 240`,
+		`wgrekey_path_down_timeout_seconds 600`,
+		`wgrekey_pair_path_down{pair="wg0-b",interface="wg0",role="initiator"} 0`,
+		`wgrekey_pair_path_down{pair="we\"ird",interface="wg1",role="responder"} 1`,
+		"# TYPE wgrekey_pair_path_down gauge",
 		`wgrekey_pair_rotations_total{pair="wg0-b",interface="wg0",role="initiator"} 3`,
 		`wgrekey_pair_fallbacks_total{pair="wg0-b",interface="wg0",role="initiator"} 1`,
 		`wgrekey_pair_failing{pair="wg0-b",interface="wg0",role="initiator"} 1`,
