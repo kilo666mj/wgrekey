@@ -118,7 +118,7 @@ func run(args []string) error {
 // daemon from the file's age, so it is rewritten even when nothing changed.
 func writeMetrics(ctx context.Context, path string, mgr *rotate.Manager, logger *slog.Logger) {
 	opts := mgr.Options()
-	info := metrics.Info{Version: version, Started: time.Now(), RotationInterval: opts.RotationInterval, FallbackTimeout: opts.FallbackTimeout}
+	info := metrics.Info{Version: version, Started: time.Now(), RotationInterval: opts.RotationInterval, FallbackTimeout: opts.FallbackTimeout, PathDownTimeout: opts.PathDownTimeout}
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	failed := false

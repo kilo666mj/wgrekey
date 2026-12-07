@@ -99,6 +99,64 @@ result; the pair then runs on the root key until the next rotation.
 A reboot, `wg-quick` restart or `wg syncconf` resets one slot to the root key.
 The other side falls back by the same rule.
 
+## Path down
+
+The fallback rule repairs keys that disagree. It cannot repair a network
+path that does not deliver packets, and on the root key it does not run at
+all. Each side therefore also reports, without acting on it, a pair whose
+path is down:
+
+> The kernel's PSK is the root key, no WireGuard handshake has completed for
+> the path-down timeout, and over the last sampling window (one minute) the
+> kernel's transmit counter for the peer rose while its receive counter did
+> not.
+
+The age is counted like the fallback age, from the later of the latest
+handshake and the moment the daemon started watching. The default timeout is
+10 minutes (`path_down_timeout`); it must be longer than the fallback
+timeout. A window in which either counter went down (the interface was
+recreated) only starts a new window. If the kernel sends nothing, there is no
+evidence about the path and nothing is reported. Once reported, the state
+lasts until a handshake completes or the pair leaves the root key, even if
+the kernel stops sending in the meantime.
+
+On the root key, keys that disagree because of wgrekey are impossible from
+this side, so the cause is below WireGuard: the peer is down, or packets are
+lost on the way to it or back, for example by a NAT mapping that passes them
+out but drops the replies. From one side these look the same, and wgrekey
+does not tell them apart. It changes nothing in response: no peer, endpoint
+or key is touched.
+
+From one side, an operator can see three look-alike cases:
+
+| Case | What wgrekey shows |
+|---|---|
+| The two slots disagree (rotated key on one side) | No handshake on the rotated key; the fallback rule returns that side to the root key (`wgrekey_pair_fallbacks_total` rises). |
+| The peer is down or the path is broken, on the root key | `wgrekey_pair_path_down` 1, after the path-down timeout; the initiator's exchanges also fail (`wgrekey_pair_failing` 1). |
+| The exchange port is unreachable, but the tunnel works | Only `wgrekey_pair_failing` 1: handshakes continue and the pair keeps its current key, so it does not fall back. |
+
+## Log lines for state changes
+
+Each change of a pair's state is logged once, never on every tick. Routine
+rotations are not logged; the first rotation after the daemon starts is
+(`rotating`).
+
+| Level | Message | Fields |
+|---|---|---|
+| WARN | `pair failing` | `err`; again only when the error changes |
+| WARN | `no handshake on rotated key, fell back to root key` | `since_handshake` |
+| WARN | `no handshake on root key while sending: path to peer is broken below WireGuard, or the peer is down` | `since_handshake` (or `never`), `tx_bytes`, `rx_bytes` (counter increases over the window), `window` |
+| INFO | `rotation resumed after fallback` | `since_fallback`, `fallbacks` |
+| INFO | `pair recovered` | `failing_for` |
+| INFO | `handshake completed, path to peer works again` | `path_down_for` |
+
+A fallback ends when a key rotated after it is installed and a WireGuard
+handshake has completed on it. A failing state ends with the next
+successful rotation; while a fallback has not ended, the end of a failing
+state waits for it. When several states end in the same tick, one line
+reports them all: its message is the first in the order of the table, and it
+carries the duration fields of each.
+
 ## Scheduling
 
 The initiator starts an exchange every rotation interval (default 10 minutes)

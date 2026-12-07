@@ -26,12 +26,13 @@ func TestLoad(t *testing.T) {
 	psk := write(t, "root.psk", testKey+"\n")
 	cfg, err := Load(write(t, "config.json", `{
 		"rotation_interval": "5m",
+		"path_down_timeout": "15m",
 		"pairs": [{"interface": "wg0", "peer_public_key": "`+testKey+`",
 		           "peer_address": "192.0.2.2", "root_key_file": "`+psk+`"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != DefaultPort || cfg.Options.RotationInterval != 5*time.Minute {
+	if cfg.Port != DefaultPort || cfg.Options.RotationInterval != 5*time.Minute || cfg.Options.PathDownTimeout != 15*time.Minute {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	p := cfg.Pairs[0]

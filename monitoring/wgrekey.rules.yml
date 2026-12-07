@@ -23,18 +23,22 @@ groups:
             rotating. Check `systemctl status wgrekey` there.
 
       # Progress is the last rotation, or the daemon's start while it has not
-      # rotated since: the per-pair timestamps reset at a restart.
+      # rotated since: the per-pair timestamps reset at a restart. A pair whose
+      # path is down cannot rotate either; WgrekeyPairPathDown reports it.
       - alert: WgrekeyPairNotRotating
         expr: |
           (
-            time() - (
-                (wgrekey_pair_last_rotation_timestamp_seconds
-                   >= on (instance, job) group_left () wgrekey_start_time_seconds)
-              or
-                (wgrekey_pair_last_rotation_timestamp_seconds * 0
-                   + on (instance, job) group_left () wgrekey_start_time_seconds)
+            (
+              time() - (
+                  (wgrekey_pair_last_rotation_timestamp_seconds
+                     >= on (instance, job) group_left () wgrekey_start_time_seconds)
+                or
+                  (wgrekey_pair_last_rotation_timestamp_seconds * 0
+                     + on (instance, job) group_left () wgrekey_start_time_seconds)
+              )
+              > on (instance, job) group_left () (3 * wgrekey_rotation_interval_seconds)
             )
-            > on (instance, job) group_left () (3 * wgrekey_rotation_interval_seconds)
+            unless on (instance, job, pair, interface) (wgrekey_pair_path_down == 1)
           )
             * on (instance, job) group_left (nodename) node_uname_info
         for: 5m
@@ -66,3 +70,26 @@ groups:
             restart on either end or a long network outage; rotation resumes
             by itself. Repeated fallbacks mean the two ends keep losing
             agreement.
+
+      # The pair is on its root key, so the keys on the two ends agree as far
+      # as wgrekey is concerned, yet no handshake completes while the kernel
+      # keeps sending: the network path or the peer is down.
+      - alert: WgrekeyPairPathDown
+        expr: |
+          (wgrekey_pair_path_down == 1)
+            * on (instance, job) group_left (nodename) node_uname_info
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'WireGuard pair {{ $labels.pair }} on {{ $labels.nodename }} gets no replies from its peer'
+          description: >-
+            {{ $labels.pair }} ({{ $labels.interface }}, {{ $labels.role }}) on
+            {{ $labels.nodename }} is on its static preshared key and has had
+            no WireGuard handshake for longer than the path-down timeout, while
+            it keeps sending to the peer and receives nothing. The keys are not
+            the cause and a fallback cannot help. Check that the peer is up and
+            that the path to its endpoint works in both directions (firewall,
+            NAT). A stale NAT mapping that passed packets out but dropped the
+            replies was once cleared by blocking this host's packets to the
+            peer's endpoint for a few minutes.

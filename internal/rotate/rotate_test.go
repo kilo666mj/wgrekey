@@ -1,12 +1,14 @@
 package rotate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,10 +18,11 @@ import (
 
 // fakeDev is one host's WireGuard interface "wg0" with a single peer.
 type fakeDev struct {
-	mu    sync.Mutex
-	state PeerState
-	peer  proto.Key
-	sets  int
+	mu     sync.Mutex
+	state  PeerState
+	peer   proto.Key
+	sets   int
+	setErr error
 }
 
 func (d *fakeDev) Peer(iface string, peer proto.Key) (PeerState, error) {
@@ -34,6 +37,9 @@ func (d *fakeDev) Peer(iface string, peer proto.Key) (PeerState, error) {
 func (d *fakeDev) SetPSK(_ string, _ proto.Key, psk proto.Key) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.setErr != nil {
+		return d.setErr
+	}
 	d.state.PSK = psk
 	d.sets++
 	return nil
@@ -85,8 +91,37 @@ func (n *fakeNet) Dial(context.Context, string, netip.Addr) (net.Conn, error) {
 
 func (n *fakeNet) Probe(string, netip.Addr) { n.probes++ }
 
+// logBuf collects one manager's JSON log lines.
+type logBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuf) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(b)
+}
+
+// lines returns the decoded log lines whose message is msg.
+func (l *logBuf) lines(msg string) []map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(l.buf.String()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["msg"] == msg {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (l *logBuf) count(msg string) int { return len(l.lines(msg)) }
+
 type world struct {
 	now        time.Time
+	logI, logR *logBuf
 	root       proto.Key
 	devI, devR *fakeDev
 	mI, mR     *Manager
@@ -109,15 +144,17 @@ func newWorld(t *testing.T) *world {
 	w.devR = &fakeDev{peer: keyLow, state: PeerState{Local: keyHigh, PSK: w.root,
 		AllowedIPs: []netip.Prefix{netip.PrefixFrom(addrI, 32)}}}
 	opts := Options{Now: func() time.Time { return w.now }}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	w.logI, w.logR = &logBuf{}, &logBuf{}
 	w.netR = &fakeNet{}
 	var err error
-	w.mR, err = New(w.devR, w.netR, []Pair{{Name: "r", Interface: "wg0", Peer: keyLow, PeerAddr: addrI, Root: w.root}}, opts, logger)
+	w.mR, err = New(w.devR, w.netR, []Pair{{Name: "r", Interface: "wg0", Peer: keyLow, PeerAddr: addrI, Root: w.root}}, opts,
+		slog.New(slog.NewJSONHandler(w.logR, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.netI = &fakeNet{responder: w.mR, from: addrI}
-	w.mI, err = New(w.devI, w.netI, []Pair{{Name: "i", Interface: "wg0", Peer: keyHigh, PeerAddr: addrR, Root: w.root}}, opts, logger)
+	w.mI, err = New(w.devI, w.netI, []Pair{{Name: "i", Interface: "wg0", Peer: keyHigh, PeerAddr: addrR, Root: w.root}}, opts,
+		slog.New(slog.NewJSONHandler(w.logI, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,5 +355,253 @@ func TestOptionsRejectShortFallbackTimeout(t *testing.T) {
 	_, err := New(&fakeDev{}, &fakeNet{}, nil, Options{FallbackTimeout: time.Minute}, slog.Default())
 	if err == nil {
 		t.Fatal("accepted a fallback timeout below the minimum")
+	}
+}
+
+func TestOptionsRejectPathDownTimeoutNotAboveFallback(t *testing.T) {
+	_, err := New(&fakeDev{}, &fakeNet{}, nil, Options{PathDownTimeout: 240 * time.Second}, slog.Default())
+	if err == nil {
+		t.Fatal("accepted a path-down timeout that is not longer than the fallback timeout")
+	}
+}
+
+const (
+	pathDownMsg = "no handshake on root key while sending: path to peer is broken below WireGuard, or the peer is down"
+	pathUpMsg   = "handshake completed, path to peer works again"
+	resumedMsg  = "rotation resumed after fallback"
+	recoverMsg  = "pair recovered"
+)
+
+// sending makes the initiator's kernel send to the peer on every tick and
+// receive nothing, as with replies dropped on the way back. Exchanges are
+// attempted and time out.
+func sending(w *world) func() {
+	w.netI.dialErr = errors.New("i/o timeout")
+	w.pI.nextRotation = w.now
+	return func() { w.devI.set(func(s *PeerState) { s.TxBytes += 148 }) }
+}
+
+// run ticks every 5 seconds until total has passed, calling each before
+// every tick.
+func (w *world) run(total time.Duration, each func()) {
+	for range total / (5 * time.Second) {
+		if each != nil {
+			each()
+		}
+		w.tick(5 * time.Second)
+	}
+}
+
+func TestPathDownOnRootKeyWhileSending(t *testing.T) {
+	w := newWorld(t)
+	send := sending(w)
+	// First sample at 5s, windows end at 65s, 125s, ... 605s.
+	w.run(600*time.Second, send)
+	if w.mI.Status()[0].PathDown {
+		t.Fatal("path down before the timeout")
+	}
+	w.run(5*time.Second, send)
+	if s := w.mI.Status()[0]; !s.PathDown || !s.OnRootKey || s.LastError == "" {
+		t.Fatalf("status after the timeout: %+v", s)
+	}
+	// The responder sends nothing, so it has no evidence about the path.
+	if w.mR.Status()[0].PathDown {
+		t.Fatal("responder with idle counters reported path down")
+	}
+	w.run(10*time.Minute, send)
+	lines := w.logI.lines(pathDownMsg)
+	if len(lines) != 1 {
+		t.Fatalf("got %d path-down lines, want 1", len(lines))
+	}
+	if l := lines[0]; l["level"] != "WARN" || l["pair"] != "i" || l["since_handshake"] != "never" ||
+		l["tx_bytes"] != float64(12*148) || l["rx_bytes"] != float64(0) {
+		t.Fatalf("path-down line: %v", l)
+	}
+
+	// A handshake clears it at the next tick, with one line.
+	w.handshake()
+	w.tick(5 * time.Second)
+	if w.mI.Status()[0].PathDown {
+		t.Fatal("path down after a handshake")
+	}
+	w.run(time.Minute, send)
+	lines = w.logI.lines(pathUpMsg)
+	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["path_down_for"] != "10m5s" {
+		t.Fatalf("path-up lines: %v", lines)
+	}
+	if w.logR.count(pathDownMsg)+w.logR.count(pathUpMsg) != 0 {
+		t.Fatal("responder logged a path state")
+	}
+}
+
+func TestPathDownCountsFromRestart(t *testing.T) {
+	w := newWorld(t)
+	send := sending(w)
+	old := w.now.Add(-time.Hour)
+	w.devI.set(func(s *PeerState) { s.LastHandshake = old })
+	w.run(9*time.Minute, send)
+	if w.mI.Status()[0].PathDown {
+		t.Fatal("path down soon after the daemon started")
+	}
+	w.run(2*time.Minute, send)
+	if !w.mI.Status()[0].PathDown {
+		t.Fatal("no path down after the timeout")
+	}
+	if l := w.logI.lines(pathDownMsg); len(l) != 1 || l[0]["since_handshake"] != "1h10m5s" {
+		t.Fatalf("path-down lines: %v", l)
+	}
+}
+
+func TestPathDownNeedsTransmitWithoutReceive(t *testing.T) {
+	cases := map[string]func(*PeerState){
+		"nothing sent":          func(*PeerState) {},
+		"sending and receiving": func(s *PeerState) { s.TxBytes += 148; s.RxBytes += 92 },
+	}
+	for name, traffic := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			sending(w)
+			w.run(30*time.Minute, func() { w.devI.set(traffic) })
+			if w.mI.Status()[0].PathDown || w.logI.count(pathDownMsg) != 0 {
+				t.Fatal("path down without evidence")
+			}
+		})
+	}
+}
+
+func TestPathDownNotOnRotatedKey(t *testing.T) {
+	w := newWorld(t)
+	w.handshake()
+	w.rotate(t)
+	send := sending(w)
+	// The fallback cannot be applied, so the pair stays on the rotated key.
+	w.devI.setErr = errors.New("kernel refused")
+	w.run(30*time.Minute, send)
+	if s := w.mI.Status()[0]; s.PathDown || s.OnRootKey {
+		t.Fatalf("status: %+v", s)
+	}
+}
+
+func TestPathDownCounterResetIsNewBaseline(t *testing.T) {
+	w := newWorld(t)
+	send := sending(w)
+	w.devI.set(func(s *PeerState) { s.RxBytes = 5000 })
+	w.run(9*time.Minute+50*time.Second, send)
+	// The interface is recreated just before the timeout: both counters
+	// start again from zero, and the first window after that is a baseline.
+	w.devI.set(func(s *PeerState) { s.TxBytes, s.RxBytes = 0, 0 })
+	w.run(55*time.Second, send)
+	if w.mI.Status()[0].PathDown {
+		t.Fatal("a counter reset was read as a window")
+	}
+	w.run(10*time.Second, send)
+	if !w.mI.Status()[0].PathDown {
+		t.Fatal("no path down one window after the reset")
+	}
+}
+
+func TestPathDownClearsWhenRotated(t *testing.T) {
+	w := newWorld(t)
+	send := sending(w)
+	w.run(11*time.Minute, send)
+	if !w.mI.Status()[0].PathDown {
+		t.Fatal("no path down")
+	}
+	// The path returns: a handshake and an exchange in the same tick.
+	w.netI.dialErr = nil
+	w.handshake()
+	w.rotate(t)
+	if w.mI.Status()[0].PathDown {
+		t.Fatal("path down on a rotated key")
+	}
+	// One line for both ends: the failing episode and the path state.
+	if w.logI.count(recoverMsg) != 1 || w.logI.count(pathUpMsg) != 0 {
+		t.Fatalf("recovery lines: %q", w.logI.buf.String())
+	}
+	if l := w.logI.lines(recoverMsg)[0]; l["failing_for"] == nil || l["path_down_for"] != "55s" {
+		t.Fatalf("recovery line: %v", l)
+	}
+}
+
+func TestRotationResumedAfterFallbackIsLoggedOnce(t *testing.T) {
+	w := newWorld(t)
+	w.handshake()
+	w.rotate(t)
+	w.pI.nextRotation = w.now.Add(time.Minute)
+	w.netI.dialErr = errors.New("unreachable")
+	w.run(245*time.Second, nil)
+	if w.devI.psk() != w.root || w.devR.psk() != w.root {
+		t.Fatal("both sides must fall back")
+	}
+	w.netI.dialErr = nil
+	w.handshake()
+	w.tick(5 * time.Second)
+	w.rotate(t)
+	// Installed, but not yet confirmed by a handshake on the new key.
+	if w.logI.count(resumedMsg)+w.logR.count(resumedMsg)+w.logI.count(recoverMsg) != 0 {
+		t.Fatal("logged a resume before a handshake on the rotated key")
+	}
+	w.tick(30 * time.Second)
+	w.handshake()
+	w.tick(5 * time.Second)
+	for side, l := range map[string]*logBuf{"initiator": w.logI, "responder": w.logR} {
+		lines := l.lines(resumedMsg)
+		if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["since_fallback"] != "40s" ||
+			lines[0]["fallbacks"] != float64(1) {
+			t.Fatalf("%s resume lines: %v", side, lines)
+		}
+		if l.count(recoverMsg) != 0 {
+			t.Fatalf("%s logged a second recovery line", side)
+		}
+	}
+	// The initiator's failing episode ended with the same line.
+	if w.logI.lines(resumedMsg)[0]["failing_for"] == nil {
+		t.Fatal("initiator resume line does not report the failing episode")
+	}
+	// Routine rotations stay quiet.
+	before := w.logI.buf.Len() + w.logR.buf.Len()
+	for range 3 {
+		w.rotate(t)
+		w.tick(time.Minute)
+		w.handshake()
+		w.tick(5 * time.Second)
+	}
+	if after := w.logI.buf.Len() + w.logR.buf.Len(); after != before {
+		t.Fatalf("routine rotations logged: %q %q", w.logI.buf.String(), w.logR.buf.String())
+	}
+}
+
+func TestPairRecoveredReplacesRotatingLine(t *testing.T) {
+	w := newWorld(t)
+	w.handshake()
+	w.netI.dialErr = errors.New("connection refused")
+	w.pI.nextRotation = w.now
+	w.tick(0)
+	w.tick(time.Minute)
+	if w.logI.count("pair failing") != 1 {
+		t.Fatal("failure not logged once")
+	}
+	w.netI.dialErr = nil
+	w.tick(time.Minute)
+	lines := w.logI.lines(recoverMsg)
+	if len(lines) != 1 || lines[0]["failing_for"] != "2m0s" {
+		t.Fatalf("recovery lines: %v", lines)
+	}
+	if w.logI.count("rotating") != 0 {
+		t.Fatal("logged rotating as well as the recovery")
+	}
+	// The responder never failed: its first rotation is logged as before.
+	if w.logR.count("rotating") != 1 || w.logR.count(recoverMsg) != 0 {
+		t.Fatalf("responder log: %q", w.logR.buf.String())
+	}
+}
+
+func TestStatusReportsPathDown(t *testing.T) {
+	b, err := json.Marshal(Status{Name: "wg0-b", PathDown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"path_down":true`) {
+		t.Fatalf("status JSON: %s", b)
 	}
 }

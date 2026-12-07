@@ -43,6 +43,7 @@ ML-KEM, HKDF and HMAC, and it has had no outside review.
   "port": 51899,
   "rotation_interval": "10m",
   "fallback_timeout": "240s",
+  "path_down_timeout": "10m",
   "pairs": [
     {
       "name": "wg0-peer-b",
@@ -58,25 +59,37 @@ ML-KEM, HKDF and HMAC, and it has had no outside review.
 Run it on both ends with the same `port`. The side with the lower WireGuard
 public key starts the exchanges; nothing has to be configured for that.
 `fallback_timeout` cannot be below 200 seconds, because a healthy pair can go
-170 seconds between handshakes.
+170 seconds between handshakes. `path_down_timeout` must be longer than
+`fallback_timeout`; see [Path down](docs/protocol.md#path-down).
 
 `GET /status` on the HTTP listener (default `127.0.0.1:8080`) reports each
-pair's role, rotation and fallback counts, and whether it is on the root key.
-No key material is logged or served.
+pair's role, rotation and fallback counts, whether it is on the root key, and
+whether its path is down (`path_down`). No key material is logged or served.
+The log lines for state changes are listed in
+[docs/protocol.md](docs/protocol.md#log-lines-for-state-changes).
 
 With `"metrics_file": "/var/lib/prometheus/node-exporter/wgrekey.prom"` the
 daemon also writes that state every 15 seconds in the Prometheus text format
 for the node exporter's textfile collector: `wgrekey_pair_rotations_total`,
 `wgrekey_pair_fallbacks_total`, `wgrekey_pair_on_root_key`,
-`wgrekey_pair_failing` and the last rotation, fallback and handshake
-timestamps, each labelled with `pair`, `interface` and `role`, plus
-`wgrekey_start_time_seconds` (the per-pair values reset at a restart). The file stays
+`wgrekey_pair_failing`, `wgrekey_pair_path_down` and the last rotation,
+fallback and handshake timestamps, each labelled with `pair`, `interface` and
+`role`, plus `wgrekey_start_time_seconds` (the per-pair values reset at a
+restart) and the configured intervals and timeouts. The file stays
 behind when the daemon stops, so alert on its age
 (`node_textfile_mtime_seconds`) as well as on its contents.
 
 `monitoring/wgrekey.rules.yml` has Prometheus alert rules for those series:
 a daemon that stopped reporting, a pair that has not rotated for three
-intervals, and a fallback. Test them with
+intervals, a fallback, and a pair whose path is down. A pair whose path is
+down is left out of the not-rotating alert, so one outage raises one alert.
+
+`wgrekey_pair_path_down` is 1 when a pair is on its root key, has had no
+handshake for `path_down_timeout`, and the kernel keeps sending to the peer
+without receiving anything. The keys are not the cause then: the peer is
+down, or the network path to it or back is broken (a firewall or a stale NAT
+mapping), and wgrekey cannot tell which. It only reports this; it changes
+nothing. Test them with
 `promtool test rules monitoring/wgrekey.test.yml`.
 
 ## Build and test

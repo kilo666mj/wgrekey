@@ -149,3 +149,41 @@ tests:
               description: "No WireGuard handshake completed on the rotated key for wg0-b on a.example.com, so wgrekey reset it to the static preshared key. This is expected after an interface restart on either end or a long network outage; rotation resumes by itself. Repeated fallbacks mean the two ends keep losing agreement."
       - eval_time: 40m
         alertname: WgrekeyPairFellBack
+
+  # Two pairs have not rotated since the daemon started at minute 0. From
+  # minute 10 one of them is path down: it raises WgrekeyPairPathDown after
+  # the hold time and is left out of WgrekeyPairNotRotating, which still fires
+  # for the other.
+  - interval: 1m
+    input_series:
+      - series: 'node_uname_info{instance="a:9100", job="node", nodename="a.example.com"}'
+        values: '1x60'
+      - series: 'wgrekey_start_time_seconds{instance="a:9100", job="node"}'
+        values: '0x60'
+      - series: 'wgrekey_rotation_interval_seconds{instance="a:9100", job="node"}'
+        values: '600x60'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="down", interface="wg0", role="initiator"}'
+        values: '0x60'
+      - series: 'wgrekey_pair_last_rotation_timestamp_seconds{instance="a:9100", job="node", pair="other", interface="wg1", role="initiator"}'
+        values: '0x60'
+      - series: 'wgrekey_pair_path_down{instance="a:9100", job="node", pair="down", interface="wg0", role="initiator"}'
+        values: '0x9 1x51'
+      - series: 'wgrekey_pair_path_down{instance="a:9100", job="node", pair="other", interface="wg1", role="initiator"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WgrekeyPairPathDown
+      - eval_time: 16m
+        alertname: WgrekeyPairPathDown
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a:9100, job: node, nodename: a.example.com, pair: down, interface: wg0, role: initiator}
+            exp_annotations:
+              summary: 'WireGuard pair down on a.example.com gets no replies from its peer'
+              description: "down (wg0, initiator) on a.example.com is on its static preshared key and has had no WireGuard handshake for longer than the path-down timeout, while it keeps sending to the peer and receives nothing. The keys are not the cause and a fallback cannot help. Check that the peer is up and that the path to its endpoint works in both directions (firewall, NAT). A stale NAT mapping that passed packets out but dropped the replies was once cleared by blocking this host's packets to the peer's endpoint for a few minutes."
+      - eval_time: 40m
+        alertname: WgrekeyPairNotRotating
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a:9100, job: node, nodename: a.example.com, pair: other, interface: wg1, role: initiator}
+            exp_annotations:
+              summary: 'wgrekey pair other on a.example.com is not rotating'
+              description: "other (wg1, initiator) on a.example.com has not rotated its preshared key for 40m 0s. The tunnel is no weaker than its static preshared key, but has lost forward secrecy for the post-quantum part. Check that wgrekey runs on both ends and that the initiator can reach the responder's exchange port through the tunnel."
